@@ -1,9 +1,10 @@
 import React, { useMemo, useState, useRef } from 'react';
 import { Filters } from '../types';
 import { getMesName, sortMeses, cn } from '../lib/utils';
-import DownloadPdfButton from './DownloadPdfButton';
 import DownloadExcelButton from './DownloadExcelButton';
-import { Search, Percent, Hash, ChevronDown, ChevronUp } from 'lucide-react';
+import { Search, Percent, Hash, ChevronDown, ChevronUp, Download } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 export type DimensionKey = 'caps' | 'dpto' | 'especialidad' | 'profesional';
 
@@ -60,6 +61,7 @@ export default function TurnosMensualesTable({
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'pct' | 'raw'>('pct');
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   // 1. Extraer los meses únicos presentes en la data filtrada
   const months = useMemo(() => {
@@ -329,6 +331,354 @@ export default function TurnosMensualesTable({
   const exportFilename = `turnos-mensuales-por-${dimensionKey}`;
   const exportSheetName = `Turnos Mensuales ${col1Label}`;
 
+  const handleExportPdf = () => {
+    if (isExportingPdf || filteredRows.length === 0 || months.length === 0) return;
+    setIsExportingPdf(true);
+
+    try {
+      const doc = new jsPDF({
+        orientation: 'landscape',
+        unit: 'mm',
+        format: 'a4',
+      });
+
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const marginX = 8;
+      const usableWidth = pageWidth - marginX * 2;
+      const MONTHS_PER_PAGE = 3;
+
+      const chunks: string[][] = [];
+      for (let i = 0; i < months.length; i += MONTHS_PER_PAGE) {
+        chunks.push(months.slice(i, i + MONTHS_PER_PAGE));
+      }
+
+      const modeLabel = viewMode === 'pct' ? 'Porcentajes (%)' : 'Cantidades absolutas (Cant)';
+      const dateStr = new Date().toLocaleDateString('es-AR');
+
+      const drawHeader = (subtitle: string) => {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(30, 41, 59);
+        doc.text(title.toUpperCase(), marginX, 11);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(71, 85, 105);
+        doc.text(
+          `${subtitle}  |  Modo: ${modeLabel}  |  ${filteredRows.length} ${col1Label}  |  Generado: ${dateStr}`,
+          marginX,
+          16
+        );
+      };
+
+      const renderTablePage = (
+        chunkMonths: string[],
+        includeTotal: boolean,
+        isFirstPage: boolean
+      ) => {
+        if (!isFirstPage) {
+          doc.addPage('a4', 'landscape');
+        }
+
+        const rangeLabel =
+          chunkMonths.length > 0
+            ? `Meses: ${chunkMonths.join(' • ')}${includeTotal ? ' + TOTAL ACUMULADO' : ''}`
+            : 'Resumen: TOTAL ACUMULADO';
+
+        const groupCount = chunkMonths.length + (includeTotal ? 1 : 0);
+        const totalSubCols = groupCount * 6;
+        const dimColWidth = totalSubCols >= 18 ? 44 : 58;
+        const subColWidth = Math.max(8, (usableWidth - dimColWidth) / Math.max(1, totalSubCols));
+
+        const headerRow1: any[] = [
+          {
+            content: col1Label,
+            rowSpan: 2,
+            styles: {
+              halign: 'left',
+              valign: 'middle',
+              fillColor: [226, 232, 240],
+              textColor: [30, 41, 59],
+              fontStyle: 'bold',
+              fontSize: 7.5,
+            },
+          },
+        ];
+
+        const headerRow2: any[] = [];
+
+        chunkMonths.forEach((m) => {
+          headerRow1.push({
+            content: m.toUpperCase(),
+            colSpan: 6,
+            styles: {
+              halign: 'center',
+              valign: 'middle',
+              fillColor: [226, 232, 240],
+              textColor: [15, 23, 42],
+              fontStyle: 'bold',
+              fontSize: 8,
+            },
+          });
+          headerRow2.push(
+            { content: 'Cant', styles: { halign: 'right', textColor: [30, 41, 59], fillColor: [241, 245, 249] } },
+            { content: 'Sin\nTurno', styles: { halign: 'right', textColor: [180, 83, 9], fillColor: [241, 245, 249] } },
+            { content: 'Con\nTurno', styles: { halign: 'right', textColor: [4, 120, 87], fillColor: [241, 245, 249] } },
+            { content: 'CAPS', styles: { halign: 'right', textColor: [67, 56, 202], fillColor: [241, 245, 249] } },
+            { content: 'BOT', styles: { halign: 'right', textColor: [29, 78, 216], fillColor: [241, 245, 249] } },
+            { content: 'CALL', styles: { halign: 'right', textColor: [126, 34, 206], fillColor: [241, 245, 249] } }
+          );
+        });
+
+        if (includeTotal) {
+          headerRow1.push({
+            content: 'TOTAL ACUMULADO',
+            colSpan: 6,
+            styles: {
+              halign: 'center',
+              valign: 'middle',
+              fillColor: [219, 234, 254],
+              textColor: [30, 58, 138],
+              fontStyle: 'bold',
+              fontSize: 8,
+            },
+          });
+          headerRow2.push(
+            { content: 'Cant', styles: { halign: 'right', textColor: [15, 23, 42], fillColor: [239, 246, 255] } },
+            { content: 'Sin\nTurno', styles: { halign: 'right', textColor: [146, 64, 14], fillColor: [239, 246, 255] } },
+            { content: 'Con\nTurno', styles: { halign: 'right', textColor: [6, 95, 70], fillColor: [239, 246, 255] } },
+            { content: 'CAPS', styles: { halign: 'right', textColor: [55, 48, 163], fillColor: [239, 246, 255] } },
+            { content: 'BOT', styles: { halign: 'right', textColor: [30, 64, 175], fillColor: [239, 246, 255] } },
+            { content: 'CALL', styles: { halign: 'right', textColor: [107, 33, 168], fillColor: [239, 246, 255] } }
+          );
+        }
+
+        const bodyRows = filteredRows.map((row) => {
+          const cells: string[] = [row.name];
+
+          chunkMonths.forEach((m) => {
+            const mm = row.byMonth[m];
+            const hasData = Boolean(mm && mm.count > 0);
+            if (!mm) {
+              cells.push('0', '-', '-', '-', '-', '-');
+              return;
+            }
+            cells.push(
+              mm.count.toLocaleString('es-AR'),
+              hasData ? (viewMode === 'pct' ? mm.pctSinTurno : mm.sinTurno.toLocaleString('es-AR')) : '-',
+              hasData ? (viewMode === 'pct' ? mm.pctConTurno : mm.conTurno.toLocaleString('es-AR')) : '-',
+              hasData && mm.conTurno > 0 ? (viewMode === 'pct' ? mm.pctCaps : mm.caps.toLocaleString('es-AR')) : '-',
+              hasData && mm.conTurno > 0 ? (viewMode === 'pct' ? mm.pctBot : mm.bot.toLocaleString('es-AR')) : '-',
+              hasData && mm.conTurno > 0 ? (viewMode === 'pct' ? mm.pctCall : mm.call.toLocaleString('es-AR')) : '-'
+            );
+          });
+
+          if (includeTotal) {
+            cells.push(
+              row.totalCount.toLocaleString('es-AR'),
+              viewMode === 'pct' ? row.totalPctSinTurno : row.totalSinTurno.toLocaleString('es-AR'),
+              viewMode === 'pct' ? row.totalPctConTurno : row.totalConTurno.toLocaleString('es-AR'),
+              viewMode === 'pct' ? row.totalPctCaps : row.totalCaps.toLocaleString('es-AR'),
+              viewMode === 'pct' ? row.totalPctBot : row.totalBot.toLocaleString('es-AR'),
+              viewMode === 'pct' ? row.totalPctCall : row.totalCall.toLocaleString('es-AR')
+            );
+          }
+
+          return cells;
+        });
+
+        const footRow: string[] = [];
+        if (totals) {
+          footRow.push('TOTAL');
+          chunkMonths.forEach((m) => {
+            const tm = totals.byMonth[m];
+            if (!tm) {
+              footRow.push('0', '0%', '0%', '0%', '0%', '0%');
+              return;
+            }
+            footRow.push(
+              tm.count.toLocaleString('es-AR'),
+              viewMode === 'pct' ? tm.pctSinTurno : tm.sinTurno.toLocaleString('es-AR'),
+              viewMode === 'pct' ? tm.pctConTurno : tm.conTurno.toLocaleString('es-AR'),
+              viewMode === 'pct' ? tm.pctCaps : tm.caps.toLocaleString('es-AR'),
+              viewMode === 'pct' ? tm.pctBot : tm.bot.toLocaleString('es-AR'),
+              viewMode === 'pct' ? tm.pctCall : tm.call.toLocaleString('es-AR')
+            );
+          });
+          if (includeTotal) {
+            footRow.push(
+              totals.totalCount.toLocaleString('es-AR'),
+              viewMode === 'pct' ? totals.totalPctSinTurno : totals.totalSinTurno.toLocaleString('es-AR'),
+              viewMode === 'pct' ? totals.totalPctConTurno : totals.totalConTurno.toLocaleString('es-AR'),
+              viewMode === 'pct' ? totals.totalPctCaps : totals.totalCaps.toLocaleString('es-AR'),
+              viewMode === 'pct' ? totals.totalPctBot : totals.totalBot.toLocaleString('es-AR'),
+              viewMode === 'pct' ? totals.totalPctCall : totals.totalCall.toLocaleString('es-AR')
+            );
+          }
+        }
+
+        const columnStyles: Record<number, any> = {
+          0: {
+            cellWidth: dimColWidth,
+            halign: 'left',
+            fontStyle: 'bold',
+            textColor: [30, 41, 59],
+          },
+        };
+        for (let c = 1; c <= totalSubCols; c++) {
+          columnStyles[c] = {
+            cellWidth: subColWidth,
+            halign: 'right',
+          };
+        }
+
+        const textColorsByOffset: [number, number, number][] = [
+          [15, 23, 42],   // Cant
+          [180, 83, 9],   // Sin Turno
+          [4, 120, 87],   // Con Turno
+          [67, 56, 202],  // CAPS
+          [29, 78, 216],  // BOT
+          [126, 34, 206], // CALL
+        ];
+
+        const totalGroupStartCol = includeTotal ? 1 + chunkMonths.length * 6 : Infinity;
+
+        autoTable(doc, {
+          startY: 20,
+          margin: { top: 20, right: marginX, bottom: 12, left: marginX },
+          tableWidth: usableWidth,
+          head: [headerRow1, headerRow2],
+          body: bodyRows,
+          foot: footRow.length > 0 ? [footRow] : undefined,
+          showFoot: 'lastPage',
+          theme: 'grid',
+          styles: {
+            fontSize: totalSubCols >= 18 ? 6.5 : 7.5,
+            cellPadding: { top: 1.4, right: 1.2, bottom: 1.4, left: 1.2 },
+            lineColor: [226, 232, 240],
+            lineWidth: 0.15,
+            valign: 'middle',
+            overflow: 'linebreak',
+          },
+          headStyles: {
+            fontSize: 6.5,
+            fontStyle: 'bold',
+            lineColor: [148, 163, 184],
+            lineWidth: 0.2,
+            cellPadding: { top: 1.5, right: 1.0, bottom: 1.5, left: 1.0 },
+          },
+          footStyles: {
+            fillColor: [226, 232, 240],
+            textColor: [15, 23, 42],
+            fontStyle: 'bold',
+            fontSize: totalSubCols >= 18 ? 6.5 : 7.5,
+            lineColor: [148, 163, 184],
+            lineWidth: 0.25,
+          },
+          alternateRowStyles: {
+            fillColor: [248, 250, 252],
+          },
+          columnStyles,
+          didDrawPage: () => {
+            drawHeader(rangeLabel);
+          },
+          didParseCell: (hookData) => {
+            const colIdx = hookData.column.index;
+            if (colIdx === 0) return;
+
+            const offset = (colIdx - 1) % 6;
+
+            if (hookData.section === 'body') {
+              const rawVal = String(hookData.cell.raw ?? '');
+              if (colIdx >= totalGroupStartCol) {
+                hookData.cell.styles.fillColor = hookData.row.index % 2 === 1 ? [226, 238, 255] : [239, 246, 255];
+              }
+              if (rawVal === '-') {
+                hookData.cell.styles.textColor = [148, 163, 184];
+              } else {
+                hookData.cell.styles.textColor = textColorsByOffset[offset];
+                if (offset === 0) {
+                  hookData.cell.styles.fontStyle = 'bold';
+                }
+              }
+            } else if (hookData.section === 'foot') {
+              if (colIdx >= totalGroupStartCol) {
+                hookData.cell.styles.fillColor = [219, 234, 254];
+              }
+              hookData.cell.styles.textColor = textColorsByOffset[offset];
+            }
+          },
+          didDrawCell: (hookData) => {
+            const colIdx = hookData.column.index;
+            const isGroupBoundary = colIdx === 0 || (colIdx > 0 && colIdx % 6 === 0);
+            if (isGroupBoundary && hookData.section !== 'head') {
+              doc.setDrawColor(148, 163, 184);
+              doc.setLineWidth(0.35);
+              doc.line(
+                hookData.cell.x + hookData.cell.width,
+                hookData.cell.y,
+                hookData.cell.x + hookData.cell.width,
+                hookData.cell.y + hookData.cell.height
+              );
+            } else if (colIdx === 0 && hookData.section === 'head') {
+              doc.setDrawColor(100, 116, 139);
+              doc.setLineWidth(0.35);
+              doc.line(
+                hookData.cell.x + hookData.cell.width,
+                hookData.cell.y,
+                hookData.cell.x + hookData.cell.width,
+                hookData.cell.y + hookData.cell.height
+              );
+            }
+          },
+        });
+      };
+
+      let needsSeparateTotalPage = false;
+
+      chunks.forEach((chunk, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === chunks.length - 1;
+
+        if (isLast && months.length > 1 && chunk.length < MONTHS_PER_PAGE) {
+          // Si la última página tiene 1 o 2 meses, el Total Acumulado entra cómodo junto a ellos (máx. 18 subcolumnas)
+          renderTablePage(chunk, true, isFirst);
+        } else {
+          renderTablePage(chunk, false, isFirst);
+          if (isLast && months.length > 1 && chunk.length === MONTHS_PER_PAGE) {
+            needsSeparateTotalPage = true;
+          }
+        }
+      });
+
+      if (needsSeparateTotalPage) {
+        renderTablePage([], true, false);
+      }
+
+      // Numeración de páginas exacta al pie
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          `Página ${p} de ${totalPages}`,
+          pageWidth - marginX,
+          pageHeight - 5,
+          { align: 'right' }
+        );
+      }
+
+      doc.save(`${exportFilename}.pdf`);
+    } catch (error) {
+      console.error('Error generating Turnos Mensuales PDF:', error);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
   return (
     <div
       ref={tableRef}
@@ -409,10 +759,14 @@ export default function TurnosMensualesTable({
                 filename={exportFilename}
                 sheetName={exportSheetName}
               />
-              <DownloadPdfButton
-                targetRef={tableRef}
-                filename={exportFilename}
-              />
+              <button
+                onClick={handleExportPdf}
+                disabled={isExportingPdf}
+                className="p-1 hover:bg-slate-200 rounded text-slate-400 hover:text-slate-600 transition-colors cursor-pointer disabled:opacity-50"
+                title="Descargar PDF (3 meses por página)"
+              >
+                <Download size={14} />
+              </button>
             </div>
           )}
         </div>
